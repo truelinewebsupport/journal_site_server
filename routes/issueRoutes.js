@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const Issue = require('../models/Issue');
-const { protect } = require('../middleware/authMiddleware');
+const { protect, admin } = require('../middleware/authMiddleware');
 
 // Test route to verify mounting
 router.get('/test', (req, res) => res.send('Issue Routes Working'));
@@ -9,7 +9,7 @@ router.get('/test', (req, res) => res.send('Issue Routes Working'));
 // @desc    Get next issue number for a volume
 // @route   GET /api/issues/next-number/:volume
 // @access  Private (Admin)
-router.get('/next-number/:volume', protect, async (req, res) => {
+router.get('/next-number/:volume', protect, admin, async (req, res) => {
   console.log("Next number requested for volume:", req.params.volume);
   try {
     const volume = parseInt(req.params.volume);
@@ -28,7 +28,7 @@ router.get('/next-number/:volume', protect, async (req, res) => {
 // @desc    Publish a new issue
 // @route   POST /api/issues/publish
 // @access  Private (Admin)
-router.post('/publish', protect, async (req, res) => {
+router.post('/publish', protect, admin, async (req, res) => {
     const { volume, issue: requestedIssue, title, description, publishedMonth } = req.body;
 
     if (!volume) {

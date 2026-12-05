@@ -62,6 +62,9 @@ const articleSchema = mongoose.Schema({
   issue: {
     type: String,
   },
+  publishedDate: {
+    type: Date,
+  },
   pdfUrl: {
     type: String,
   },

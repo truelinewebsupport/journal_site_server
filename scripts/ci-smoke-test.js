@@ -89,6 +89,10 @@ const startServer = () => new Promise((resolve, reject) => {
     check('profile with token', r.status === 200 && r.data.email === email);
     r = await api('/api/articles/stats', { token });
     check('authors cannot use admin routes', r.status === 401);
+    r = await api('/api/issues/publish', { method: 'POST', token, json: { volume: 99, issue: 1, title: 'CI should not create this' } });
+    check('authors cannot publish an issue', r.status === 401, `status ${r.status}`);
+    r = await api('/api/issues/next-number/1', { token });
+    check('authors cannot read the next issue number', r.status === 401, `status ${r.status}`);
 
     // Submit an article as multipart (like the submit page) but without files, so no storage calls
     const form = new FormData();
