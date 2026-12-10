@@ -41,9 +41,7 @@ jobs:
       JWT_SECRET: ci-only-not-a-real-secret
       GOOGLE_CLIENT_ID: ci-dummy-client-id
       GOOGLE_CLIENT_SECRET: ci-dummy-client-secret
-      SUPABASE_URL: https://ci-placeholder.supabase.co
-      SUPABASE_SERVICE_ROLE_KEY: ci-dummy-key
-      SUPABASE_STORAGE_BUCKET: ci-bucket
+      UPLOAD_DIR: /tmp/ci-uploads
       FRONTEND_URL: http://localhost:3000
       STALE_CHECK_ENABLED: "false"
 

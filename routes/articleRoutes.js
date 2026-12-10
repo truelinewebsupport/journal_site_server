@@ -35,34 +35,17 @@ const canViewFullArticle = (user, article) => {
 };
 const multer = require('multer');
 const path = require('path');
-const supabase = require('../utils/supabase');
+const { saveFile } = require('../utils/storage');
 
 const storage = multer.memoryStorage();
 
 const upload = multer({
   storage,
+  limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: function (req, file, cb) {
     checkFileType(file, cb);
   },
 });
-
-const uploadToSupabase = async (file, folder = 'articles') => {
-  const fileName = `${folder}/${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9.]/g, '_')}`;
-  const { data, error } = await supabase.storage
-    .from(process.env.SUPABASE_STORAGE_BUCKET || 'journal-files')
-    .upload(fileName, file.buffer, {
-      contentType: file.mimetype,
-      upsert: false
-    });
-
-  if (error) throw error;
-
-  const { data: { publicUrl } } = supabase.storage
-    .from(process.env.SUPABASE_STORAGE_BUCKET || 'journal-files')
-    .getPublicUrl(fileName);
-
-  return publicUrl;
-};
 
 
 function checkFileType(file, cb) {
@@ -98,10 +81,10 @@ router.post('/upload', protect, admin, upload.single('pdf'), async (req, res) =>
     if (!req.file) {
       return res.status(400).json({ message: 'No file uploaded' });
     }
-    const publicUrl = await uploadToSupabase(req.file, 'final-pdfs');
+    const publicUrl = await saveFile(req.file, 'final-pdfs', req);
     res.send(publicUrl);
   } catch (error) {
-    console.error('Supabase upload error:', error);
+    console.error('File upload error:', error);
     res.status(500).json({ success: false, message: error.message });
   }
 });
@@ -360,11 +343,11 @@ router.post('/', protect, upload.fields([{ name: 'manuscript', maxCount: 1 }, { 
     let coverLetterUrl = null;
 
     if (req.files['manuscript']) {
-      manuscriptUrl = await uploadToSupabase(req.files['manuscript'][0], 'manuscripts');
+      manuscriptUrl = await saveFile(req.files['manuscript'][0], 'manuscripts', req);
     }
 
     if (req.files['coverLetter']) {
-      coverLetterUrl = await uploadToSupabase(req.files['coverLetter'][0], 'cover-letters');
+      coverLetterUrl = await saveFile(req.files['coverLetter'][0], 'cover-letters', req);
     }
 
     const article = await Article.create({
@@ -427,8 +410,8 @@ router.put('/:id/revise', protect, upload.fields([{ name: 'manuscript', maxCount
 
     const revisionNumber = (article.revisionNumber || 0) + 1;
     const folder = `revisions/${article.manuscriptId || article._id}/R${revisionNumber}`;
-    const manuscriptUrl = await uploadToSupabase(manuscriptFile, folder);
-    const responseLetterUrl = responseFile ? await uploadToSupabase(responseFile, folder) : undefined;
+    const manuscriptUrl = await saveFile(manuscriptFile, folder, req);
+    const responseLetterUrl = responseFile ? await saveFile(responseFile, folder, req) : undefined;
 
     // Archive the completed reviews of the previous version, then reopen those
     // reviewers so they can review this revision.

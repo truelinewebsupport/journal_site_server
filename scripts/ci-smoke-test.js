@@ -94,14 +94,29 @@ const startServer = () => new Promise((resolve, reject) => {
     r = await api('/api/issues/next-number/1', { token });
     check('authors cannot read the next issue number', r.status === 401, `status ${r.status}`);
 
-    // Submit an article as multipart (like the submit page) but without files, so no storage calls
+    // Submit an article as multipart (like the submit page) with a manuscript file
+    const pdfBytes = Buffer.from('%PDF-1.4\n% CI smoke test manuscript\n%%EOF\n');
     const form = new FormData();
     form.append('title', 'CI smoke test article');
     form.append('abstract', 'Created by the CI smoke test.');
     form.append('authors', JSON.stringify([{ firstName: 'CI', lastName: 'Author', email }]));
+    form.append('manuscript', new Blob([pdfBytes], { type: 'application/pdf' }), 'ci manuscript.pdf');
     r = await api('/api/articles', { method: 'POST', token, form });
     const articleId = r.data && r.data._id;
     check('submit article', r.status === 201 && /^AJSE-\d{4}-\d{4}/.test(r.data.manuscriptId || ''), r.data.manuscriptId);
+
+    // The manuscript is stored on the server's disk and served back from /uploads
+    const fileUrl = r.data && r.data.manuscriptUrl;
+    check('manuscript saved to server storage', typeof fileUrl === 'string' && fileUrl.startsWith(`${BASE}/uploads/manuscripts/`), fileUrl);
+    if (fileUrl) {
+      const fileRes = await fetch(fileUrl);
+      const body = Buffer.from(await fileRes.arrayBuffer());
+      check('stored manuscript can be downloaded', fileRes.status === 200 && body.equals(pdfBytes), `status ${fileRes.status}`);
+    }
+    const legacy = await fetch(`${BASE}/uploads/dummy.pdf`);
+    check('older files in the repository uploads folder still served', legacy.status === 200, `status ${legacy.status}`);
+    const traversal = await fetch(`${BASE}/uploads/..%2fserver.js`);
+    check('uploads folder does not expose other files', traversal.status === 404 || traversal.status === 403, `status ${traversal.status}`);
     r = await api(`/api/articles/${articleId}`);
     check('unpublished article hidden from the public', r.status === 404, `status ${r.status}`);
     r = await api('/api/articles');

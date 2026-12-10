@@ -71,7 +71,24 @@ app.get('/', (req, res) => {
   res.send('API is running...');
 });
 
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Uploaded files: the storage folder (a persistent volume in production) first,
+// then the older files that are committed in the repository's uploads folder.
+const { UPLOAD_DIR, LEGACY_UPLOAD_DIR } = require('./utils/storage');
+const uploadStaticOptions = {
+  index: false,
+  dotfiles: 'deny',
+  maxAge: '7d',
+  // Anything that is not a PDF or an image is downloaded, never displayed in the browser
+  setHeaders: (res, filePath) => {
+    if (!/\.(pdf|png|jpe?g|gif|webp)$/i.test(filePath)) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+  },
+};
+app.use('/uploads', express.static(UPLOAD_DIR, uploadStaticOptions));
+if (UPLOAD_DIR !== LEGACY_UPLOAD_DIR) {
+  app.use('/uploads', express.static(LEGACY_UPLOAD_DIR, uploadStaticOptions));
+}
 
 app.use(errorHandler);
 
