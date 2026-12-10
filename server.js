@@ -28,14 +28,9 @@ connectDB();
 const app = express();
 
 app.set('trust proxy', 1);
+const { allowedOrigins } = require('./config/allowedOrigins');
 app.use(cors({
-  origin: [
-    'http://localhost:3000',
-    'http://localhost:5000',
-    'https://aurorajournal.netlify.app',
-    'https://jaeid.com',
-    'https://www.jaeid.com'
-  ],
+  origin: allowedOrigins,
   credentials: true
 }));
 app.use(express.json());
@@ -83,4 +78,5 @@ app.use(errorHandler);
 const PORT = process.env.PORT || 5005; // Default to 5005 matching frontend
 app.listen(PORT, () => {
   console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+  require('./utils/staleArticles').startStaleArticleScheduler();
 });

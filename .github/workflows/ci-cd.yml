@@ -1,0 +1,107 @@
+name: Backend CI/CD
+
+# CI on every push and pull request; deploy to Render only from main, and only if CI passes.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: backend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Install, syntax check & smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Throwaway database for the smoke test (never the production Atlas cluster)
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 })'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      NODE_ENV: test
+      PORT: 5055
+      MONGO_URI: mongodb://localhost:27017/journal_ci
+      # Dummy values: lets the server boot; nothing here reaches a real service
+      JWT_SECRET: ci-only-not-a-real-secret
+      GOOGLE_CLIENT_ID: ci-dummy-client-id
+      GOOGLE_CLIENT_SECRET: ci-dummy-client-secret
+      SUPABASE_URL: https://ci-placeholder.supabase.co
+      SUPABASE_SERVICE_ROLE_KEY: ci-dummy-key
+      SUPABASE_STORAGE_BUCKET: ci-bucket
+      FRONTEND_URL: http://localhost:3000
+      STALE_CHECK_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Syntax check all JavaScript files
+        run: find . -name '*.js' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check
+
+      - name: Smoke test (boots the API against the CI database)
+        run: npm run test:smoke
+
+      - name: Security audit of production dependencies (report only)
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
+
+  deploy:
+    name: Deploy to Render
+    needs: ci
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://journal-site-server-1.onrender.com
+
+    steps:
+      - name: Trigger Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::Secret RENDER_DEPLOY_HOOK_URL is not set (Render dashboard > service > Settings > Deploy Hook)."
+            exit 1
+          fi
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+          echo "Render deploy triggered for commit $GITHUB_SHA"
+
+      - name: Wait for the API to respond
+        env:
+          API_URL: ${{ vars.API_URL || 'https://journal-site-server-1.onrender.com' }}
+        run: |
+          # Render builds take a few minutes; the free plan may also need to wake up.
+          sleep 90
+          for i in $(seq 1 30); do
+            if curl --fail --silent --max-time 30 "$API_URL/" | grep -q "API is running"; then
+              echo "API is up at $API_URL"
+              exit 0
+            fi
+            echo "Waiting for API ($i/30)..."
+            sleep 20
+          done
+          echo "::warning::API did not respond within ~12 minutes; check the Render dashboard."

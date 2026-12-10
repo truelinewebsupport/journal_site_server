@@ -2,7 +2,37 @@ const express = require('express');
 const router = express.Router();
 const Article = require('../models/Article');
 const Notification = require('../models/Notification');
-const { protect, admin } = require('../middleware/authMiddleware');
+const User = require('../models/User');
+const { protect, admin, optionalAuth } = require('../middleware/authMiddleware');
+
+// ---- Public vs. full article data ----
+// Visitors only ever receive published articles, and only these fields.
+// Emails, reviewers, comments, manuscripts and revision history stay private.
+const PUBLIC_ARTICLE_FIELDS = [
+  '_id', 'title', 'abstract', 'keywords', 'paperType', 'content', 'issue', 'articleNumber',
+  'doi', 'pdfUrl', 'status', 'publishedDate', 'hasFunding', 'funders',
+  'wasConferenceAccepted', 'conferenceName', 'createdAt', 'updatedAt',
+];
+const PUBLIC_AUTHOR_FIELDS = ['firstName', 'lastName', 'institution', 'city', 'country', 'orcid', 'isCorresponding', 'order', 'authorRole'];
+
+const pick = (obj, keys) => Object.fromEntries(keys.filter(k => obj[k] !== undefined).map(k => [k, obj[k]]));
+
+const toPublicArticle = (doc) => {
+  const article = doc.toObject ? doc.toObject() : doc;
+  return {
+    ...pick(article, PUBLIC_ARTICLE_FIELDS),
+    authors: (article.authors || []).map(a => (typeof a === 'string' ? a : pick(a, PUBLIC_AUTHOR_FIELDS))),
+  };
+};
+
+// Admins, the submitting author and assigned reviewers may see the full record
+const canViewFullArticle = (user, article) => {
+  if (!user) return false;
+  const userId = user._id.toString();
+  return user.role === 'admin'
+    || (article.submittedBy && article.submittedBy.toString() === userId)
+    || (article.reviewers || []).some(r => r.user && r.user.toString() === userId);
+};
 const multer = require('multer');
 const path = require('path');
 const supabase = require('../utils/supabase');
@@ -141,6 +171,71 @@ router.get('/stats', protect, admin, async (req, res) => {
     }
 });
 
+// ---- Editor attention (papers not viewed by an editor for a long time) ----
+const { getStaleArticles, checkStaleArticles, staleConfig } = require('../utils/staleArticles');
+
+// Record that an editor opened or acted on a paper (resets its waiting clock)
+const markEditorActivity = (article, user) => {
+  article.lastEditorViewAt = new Date();
+  article.lastEditorViewBy = user._id;
+  article.staleNotifiedAt = undefined;
+};
+
+// @desc    Papers waiting for editor attention
+// @route   GET /api/articles/attention
+// @access  Private/Admin
+router.get('/attention', protect, admin, async (req, res) => {
+  try {
+    const stale = await getStaleArticles();
+    res.json({
+      thresholdDays: staleConfig().thresholdDays,
+      articles: stale.map(({ article, since, daysWaiting }) => ({
+        _id: article._id,
+        manuscriptId: article.manuscriptId,
+        title: article.title,
+        status: article.status,
+        revisionNumber: article.revisionNumber,
+        waitingSince: since,
+        daysWaiting,
+        lastEditorViewAt: article.lastEditorViewAt,
+      })),
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @desc    Run the stale-paper reminder check now
+// @route   POST /api/articles/attention/check
+// @access  Private/Admin
+router.post('/attention/check', protect, admin, async (req, res) => {
+  try {
+    res.json(await checkStaleArticles());
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// @desc    Record that an editor viewed a paper
+// @route   POST /api/articles/:id/viewed
+// @access  Private/Admin
+router.post('/:id/viewed', protect, admin, async (req, res) => {
+  try {
+    // timestamps:false so viewing doesn't change updatedAt
+    const result = await Article.updateOne(
+      { _id: req.params.id },
+      { $set: { lastEditorViewAt: new Date(), lastEditorViewBy: req.user._id }, $unset: { staleNotifiedAt: 1 } },
+      { timestamps: false }
+    );
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ success: false, message: 'Article not found' });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 const Redis = require('ioredis');
 let redisClient;
 
@@ -154,13 +249,17 @@ if (process.env.REDIS_URL) {
 
 // ... (other imports stay same, assume file continues) ...
 
-// @desc    Get all articles with pagination
+// @desc    Get articles
 // @route   GET /api/articles
-// @access  Public
-router.get('/', async (req, res) => {
+// @access  Public (published articles, public fields) / Admin (everything)
+router.get('/', optionalAuth, async (req, res) => {
   try {
-    const articles = await Article.find({}).sort({ createdAt: -1 });
-    res.json(articles);
+    if (req.user && req.user.role === 'admin') {
+      const articles = await Article.find({}).sort({ createdAt: -1 });
+      return res.json(articles);
+    }
+    const articles = await Article.find({ status: 'published' }).sort({ createdAt: -1 });
+    res.json(articles.map(toPublicArticle));
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -187,7 +286,7 @@ router.get('/by-slug/:volume/:issue/:articleNumber', async (req, res) => {
     });
 
     if (article) {
-      res.json(article);
+      res.json(toPublicArticle(article));
     } else {
       res.status(404).json({ success: false, message: 'Article not found' });
     }
@@ -197,14 +296,17 @@ router.get('/by-slug/:volume/:issue/:articleNumber', async (req, res) => {
 });
 
 // @route   GET /api/articles/:id
-// @access  Public
-router.get('/:id', async (req, res) => {
+// @access  Public (published only, public fields) / admin, submitting author, assigned reviewers (full)
+router.get('/:id', optionalAuth, async (req, res) => {
   try {
     const article = await Article.findById(req.params.id);
 
-    if (article) {
+    if (article && canViewFullArticle(req.user, article)) {
       res.json(article);
+    } else if (article && article.status === 'published') {
+      res.json(toPublicArticle(article));
     } else {
+      // Unpublished articles look the same as missing ones to everyone else
       res.status(404).json({ success: false, message: 'Article not found' });
     }
   } catch (error) {
@@ -293,6 +395,136 @@ router.post('/', protect, upload.fields([{ name: 'manuscript', maxCount: 1 }, { 
   }
 });
 
+// @desc    Submit a revised manuscript (Revision 1, 2, 3, ...)
+// @route   PUT /api/articles/:id/revise
+// @access  Private (submitting author, only while status is revision_required)
+// Author details are locked: this route never reads `authors` from the request.
+router.put('/:id/revise', protect, upload.fields([{ name: 'manuscript', maxCount: 1 }, { name: 'responseLetter', maxCount: 1 }]), async (req, res) => {
+  try {
+    const article = await Article.findById(req.params.id);
+    if (!article) {
+      return res.status(404).json({ success: false, message: 'Article not found' });
+    }
+
+    if (!article.submittedBy || article.submittedBy.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ success: false, message: 'Only the submitting author can revise this manuscript' });
+    }
+
+    if (article.status !== 'revision_required') {
+      return res.status(400).json({ success: false, message: 'This manuscript is not awaiting a revision' });
+    }
+
+    const manuscriptFile = req.files?.manuscript?.[0];
+    const responseFile = req.files?.responseLetter?.[0];
+    const responseText = (req.body.responseText || '').trim();
+
+    if (!manuscriptFile) {
+      return res.status(400).json({ success: false, message: 'Please upload the revised manuscript' });
+    }
+    if (!responseText && !responseFile) {
+      return res.status(400).json({ success: false, message: 'Please provide a response to the reviewers (text or file)' });
+    }
+
+    const revisionNumber = (article.revisionNumber || 0) + 1;
+    const folder = `revisions/${article.manuscriptId || article._id}/R${revisionNumber}`;
+    const manuscriptUrl = await uploadToSupabase(manuscriptFile, folder);
+    const responseLetterUrl = responseFile ? await uploadToSupabase(responseFile, folder) : undefined;
+
+    // Archive the completed reviews of the previous version, then reopen those
+    // reviewers so they can review this revision.
+    const previousReviews = [];
+    const reopenedReviewerIds = [];
+    for (const reviewer of article.reviewers) {
+      if (reviewer.status === 'completed') {
+        previousReviews.push({
+          user: reviewer.user,
+          decision: reviewer.decision,
+          comments: reviewer.comments,
+          date: reviewer.date,
+        });
+        reviewer.status = 'accepted';
+        reviewer.decision = undefined;
+        reviewer.comments = undefined;
+        reviewer.date = Date.now();
+        reopenedReviewerIds.push(reviewer.user);
+      }
+    }
+
+    if (!article.originalManuscriptUrl) {
+      article.originalManuscriptUrl = article.manuscriptUrl;
+    }
+
+    article.revisions.push({
+      number: revisionNumber,
+      manuscriptUrl,
+      responseLetterUrl,
+      responseText,
+      editorComments: article.reviewerComments,
+      previousReviews,
+    });
+    article.revisionNumber = revisionNumber;
+    article.manuscriptUrl = manuscriptUrl;
+
+    // Title, abstract and keywords may be updated in a revision; authors may not.
+    if (typeof req.body.title === 'string' && req.body.title.trim()) {
+      article.title = req.body.title.trim();
+    }
+    if (typeof req.body.abstract === 'string' && req.body.abstract.trim()) {
+      article.abstract = req.body.abstract.trim();
+    }
+    if (req.body.keywords) {
+      try {
+        const keywords = JSON.parse(req.body.keywords);
+        if (Array.isArray(keywords)) {
+          article.keywords = keywords.map(k => String(k).trim()).filter(Boolean);
+        }
+      } catch {
+        // Ignore malformed keywords and keep the existing ones
+      }
+    }
+
+    // The instructions are archived in the revision entry above
+    article.reviewerComments = '';
+    article.status = article.reviewers.some(r => r.status === 'accepted') ? 'under_review' : 'submitted';
+
+    const updatedArticle = await article.save();
+
+    // Notify admins and the reopened reviewers (failures must not fail the submission)
+    try {
+      const label = `${article.manuscriptId || 'Manuscript'} (Revision ${revisionNumber})`;
+      const admins = await User.find({ role: 'admin' }).select('_id');
+      const notifications = [
+        ...admins.map(a => ({
+          title: 'Revised Manuscript Submitted',
+          message: `${label}: "${article.title}" has been revised by the author.`,
+          type: 'update',
+          recipient: a._id,
+          createdBy: req.user._id,
+          link: '/admin',
+        })),
+        ...reopenedReviewerIds.map(id => ({
+          title: 'Revision Ready for Review',
+          message: `${label}: "${article.title}" has been revised. Please review the new version.`,
+          type: 'important',
+          recipient: id,
+          createdBy: req.user._id,
+          link: '/reviewer',
+        })),
+      ];
+      if (notifications.length) {
+        await Notification.insertMany(notifications);
+      }
+    } catch (notifError) {
+      console.error('Failed to create revision notifications:', notifError);
+    }
+
+    res.json(updatedArticle);
+  } catch (error) {
+    console.error('Revision submission error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // @desc    Assign reviewer
 // @route   PUT /api/articles/:id/assign
 // @access  Private/Admin
@@ -317,7 +549,8 @@ router.put('/:id/assign', protect, admin, async (req, res) => {
             }
 
             article.reviewers.push({ user: reviewerId, status: 'invited' });
-            
+            markEditorActivity(article, req.user);
+
             const updatedArticle = await article.save();
 
             // Create notification for reviewer
@@ -454,7 +687,8 @@ router.put('/:id', protect, async (req, res) => {
            if (publishedDate !== undefined) {
                article.publishedDate = publishedDate ? new Date(publishedDate) : null;
            }
-           
+           markEditorActivity(article, req.user);
+
       } else if (isReviewer) {
           // Reviewer updates THEIR specific entry
           // Mark reviewer as completed now that they've submitted
@@ -706,6 +940,7 @@ router.put('/:id/issue', protect, admin, async (req, res) => {
     if (article) {
       article.issue = issue;
       article.status = 'published'; // Auto-publish
+      markEditorActivity(article, req.user);
       if (articleNumber) {
           article.articleNumber = articleNumber;
       }

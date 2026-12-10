@@ -43,6 +43,9 @@ const userSchema = mongoose.Schema({
   biography: { type: String },
   resetPasswordToken: String,
   resetPasswordExpire: Date,
+  // One-time code handed to the frontend after Google sign-in (stored hashed)
+  oauthCode: String,
+  oauthCodeExpire: Date,
 }, {
   timestamps: true,
 });
@@ -75,6 +78,14 @@ userSchema.methods.getResetPasswordToken = function () {
   this.resetPasswordExpire = Date.now() + 10 * 60 * 1000;
 
   return resetToken;
+};
+
+// Generate a single-use, 60-second sign-in code; only its hash is stored
+userSchema.methods.getOAuthCode = function () {
+  const code = crypto.randomBytes(32).toString('hex');
+  this.oauthCode = crypto.createHash('sha256').update(code).digest('hex');
+  this.oauthCodeExpire = Date.now() + 60 * 1000;
+  return code;
 };
 
 const User = mongoose.model('User', userSchema);

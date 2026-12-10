@@ -36,6 +36,27 @@ const protect = async (req, res, next) => {
   }
 };
 
+// For public routes that return more data to logged-in users.
+// Sets req.user when a valid token is present; never rejects the request.
+const optionalAuth = async (req, res, next) => {
+  let token;
+  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+    token = req.headers.authorization.split(' ')[1];
+  } else if (req.cookies && req.cookies.jwt) {
+    token = req.cookies.jwt;
+  }
+
+  if (token && token !== 'undefined' && token !== 'null') {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      req.user = await User.findById(decoded.id).select('-password');
+    } catch {
+      req.user = null; // Invalid/expired token: treat as a visitor
+    }
+  }
+  next();
+};
+
 const admin = (req, res, next) => {
   if (req.user && req.user.role === 'admin') {
     next();
@@ -44,4 +65,4 @@ const admin = (req, res, next) => {
   }
 };
 
-module.exports = { protect, admin };
+module.exports = { protect, admin, optionalAuth };

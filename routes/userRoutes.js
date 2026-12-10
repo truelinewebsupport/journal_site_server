@@ -12,10 +12,14 @@ const passport = require('passport');
 const { protect } = require('../middleware/authMiddleware');
 const crypto = require('crypto');
 const sendEmail = require('../utils/sendEmail');
+const { isAllowedOrigin } = require('../config/allowedOrigins');
+
+// Login sessions last 7 days (token and cookie must match)
+const TOKEN_LIFETIME_DAYS = 7;
 
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET, {
-    expiresIn: '30d',
+    expiresIn: `${TOKEN_LIFETIME_DAYS}d`,
   });
 };
 
@@ -23,9 +27,11 @@ const cookieOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
   sameSite: process.env.NODE_ENV === 'production' ? 'None' : 'Lax',
-  maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
+  maxAge: TOKEN_LIFETIME_DAYS * 24 * 60 * 60 * 1000,
   path: '/'
 };
+
+const frontendUrl = () => process.env.FRONTEND_URL || 'http://localhost:3000';
 
 
 // @desc    Register a new user
@@ -69,25 +75,7 @@ router.post('/register', async (req, res) => {
 
     if (user) {
       const token = generateToken(user._id);
-
-
-
-// ... inside register route ...
       res.cookie('jwt', token, cookieOptions);
-
-// ... inside login route ...
-      res.cookie('jwt', token, cookieOptions);
-
-// ... inside logout route ...
-router.post('/logout', (req, res) => {
-  res.cookie('jwt', '', { ...cookieOptions, maxAge: 0, expires: new Date(0) });
-  
-  res.setHeader('Clear-Site-Data', '"cookies", "storage"');
-  res.status(200).json({ success: true, message: 'Logged out successfully' });
-});
-
-// ... inside google auth callback ...
-    res.cookie('jwt', token, cookieOptions);
 
       res.status(201).json({
         _id: user._id,
@@ -316,24 +304,67 @@ router.get('/', protect, async (req, res) => {
 // @access  Public
 router.get(
   '/auth/google/callback',
-  passport.authenticate('google', { session: false, failureRedirect: '/login' }),
-  (req, res) => {
-    const token = generateToken(req.user._id);
-    
-    // Redirect with token in URL (Old behavior for localStorage)
-    res.cookie('jwt', token, cookieOptions);
-    
-    // Determine frontend URL from state (passed from initial request) or env
-    const stateUrl = req.query.state;
-    // Basic validation to ensure stateUrl is a valid URL if present
-    const isValidUrl = stateUrl && (stateUrl.startsWith('http://') || stateUrl.startsWith('https://'));
-    
-    const targetUrl = isValidUrl ? stateUrl : (process.env.FRONTEND_URL || 'http://localhost:3000');
+  (req, res, next) => passport.authenticate('google', {
+    session: false,
+    failureRedirect: `${frontendUrl()}/login?error=google`,
+  })(req, res, next),
+  async (req, res) => {
+    try {
+      res.cookie('jwt', generateToken(req.user._id), cookieOptions);
 
-    // Redirect with token in URL (Cookie fallback is unreliable across domains)
-    res.redirect(`${targetUrl}/login?success=true&token=${token}`);
+      // Only send users back to our own sites (prevents token theft via a crafted "from" link)
+      const stateUrl = req.query.state;
+      const targetUrl = isAllowedOrigin(stateUrl) ? new URL(stateUrl).origin : new URL(frontendUrl()).origin;
+
+      // Hand over a single-use 60-second code instead of the token itself;
+      // the frontend exchanges it via POST /api/users/auth/exchange.
+      const user = await User.findById(req.user._id);
+      const code = user.getOAuthCode();
+      await user.save({ validateBeforeSave: false });
+
+      res.redirect(`${targetUrl}/login?success=true&code=${code}`);
+    } catch (error) {
+      console.error('Google callback error:', error.message);
+      res.redirect(`${frontendUrl()}/login?error=google`);
+    }
   }
 );
+
+// @desc    Exchange a one-time Google sign-in code for a login token
+// @route   POST /api/users/auth/exchange
+// @access  Public (requires a valid, unused, unexpired code)
+router.post('/auth/exchange', async (req, res) => {
+  try {
+    const { code } = req.body;
+    if (!code || typeof code !== 'string') {
+      return res.status(400).json({ success: false, message: 'Sign-in code missing' });
+    }
+
+    const hashed = crypto.createHash('sha256').update(code).digest('hex');
+    // Atomically find and clear the code so it can only be used once
+    const user = await User.findOneAndUpdate(
+      { oauthCode: hashed, oauthCodeExpire: { $gt: Date.now() } },
+      { $unset: { oauthCode: 1, oauthCodeExpire: 1 } },
+      { new: true }
+    );
+
+    if (!user) {
+      return res.status(400).json({ success: false, message: 'Sign-in link expired or already used. Please sign in again.' });
+    }
+
+    const token = generateToken(user._id);
+    res.cookie('jwt', token, cookieOptions);
+    res.json({
+      _id: user._id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      token,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
 
 // @desc    Forgot Password
 // @route   POST /api/users/forgotpassword
@@ -351,9 +382,7 @@ router.post('/forgotpassword', async (req, res, next) => {
   await user.save({ validateBeforeSave: false });
 
   // Create reset url
-  // Assuming frontend is localhost:3000 for now, or match env
-  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-  const resetUrl = `${frontendUrl}/reset-password/${resetToken}`;
+  const resetUrl = `${frontendUrl()}/reset-password/${resetToken}`;
 
   const message = `You are receiving this email because you (or someone else) has requested the reset of a password. Please make a PUT request to: \n\n ${resetUrl}`;
 

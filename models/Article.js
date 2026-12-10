@@ -15,6 +15,24 @@ const authorSchema = new mongoose.Schema({
   authorRole: { type: String, default: '' }, // e.g., "First Author", "Second Author", "Corresponding Author"
 }, { _id: false });
 
+// One entry per revised submission (Revision 1, 2, 3, ...)
+const revisionSchema = new mongoose.Schema({
+  number: { type: Number, required: true },
+  manuscriptUrl: { type: String },
+  responseLetterUrl: { type: String },
+  responseText: { type: String },
+  // Editor instructions that requested this revision
+  editorComments: { type: String },
+  // Reviews of the previous version, archived when the revision was submitted
+  previousReviews: [{
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    decision: { type: String },
+    comments: { type: String },
+    date: { type: Date },
+  }],
+  submittedAt: { type: Date, default: Date.now },
+}, { _id: false });
+
 const articleSchema = mongoose.Schema({
   title: {
     type: String,
@@ -43,6 +61,9 @@ const articleSchema = mongoose.Schema({
   },
   issue: {
     type: String,
+  },
+  publishedDate: {
+    type: Date,
   },
   pdfUrl: {
     type: String,
@@ -113,6 +134,21 @@ const articleSchema = mongoose.Schema({
     unique: true,
     sparse: true, // Allow nulls initially during migration
   },
+  // 0 = original submission; 1, 2, 3... = Revision 1, 2, 3...
+  revisionNumber: {
+    type: Number,
+    default: 0,
+  },
+  // manuscriptUrl always points at the latest version; the original is kept here
+  originalManuscriptUrl: {
+    type: String,
+  },
+  revisions: [revisionSchema],
+  // Editor attention tracking (see utils/staleArticles.js)
+  lastEditorViewAt: { type: Date },
+  lastEditorViewBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  // When admins were last reminded that this paper is waiting
+  staleNotifiedAt: { type: Date },
 }, {
   timestamps: true,
 });
