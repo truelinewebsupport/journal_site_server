@@ -4,29 +4,20 @@ const Poster = require('../models/Poster');
 const { protect, admin } = require('../middleware/authMiddleware');
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs');
-const supabase = require('../utils/supabase');
+const { saveFile } = require('../utils/storage');
 
 const storage = multer.memoryStorage();
-const upload = multer({ storage });
-
-const uploadToSupabase = async (file, folder = 'posters') => {
-  const fileName = `${folder}/${Date.now()}-${file.originalname.replace(/[^a-zA-Z0-9.]/g, '_')}`;
-  const { data, error } = await supabase.storage
-    .from(process.env.SUPABASE_STORAGE_BUCKET || 'journal-files')
-    .upload(fileName, file.buffer, {
-      contentType: file.mimetype,
-      upsert: false
-    });
-
-  if (error) throw error;
-
-  const { data: { publicUrl } } = supabase.storage
-    .from(process.env.SUPABASE_STORAGE_BUCKET || 'journal-files')
-    .getPublicUrl(fileName);
-
-  return publicUrl;
-};
+// Posters are shown on the site, so only accept images
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const okExt = /\.(png|jpe?g|gif|webp)$/i.test(path.extname(file.originalname));
+    const okMime = /^image\/(png|jpeg|gif|webp)$/.test(file.mimetype);
+    if (okExt && okMime) return cb(null, true);
+    cb(new Error('Poster must be an image (PNG, JPG, GIF or WebP)'));
+  },
+});
 
 
 
@@ -36,11 +27,6 @@ const uploadToSupabase = async (file, folder = 'posters') => {
 // @access  Private/Admin
 router.post('/', protect, admin, upload.single('poster'), async (req, res) => {
   try {
-    // 1. Delete existing posters (since only one is allowed)
-    await Poster.deleteMany({});
-
-    // 2. Clear old poster files (Optional: Implement file deletion logic here if needed)
-
     if (!req.file) {
       return res.status(400).json({ message: 'No image file uploaded' });
     }
@@ -48,7 +34,10 @@ router.post('/', protect, admin, upload.single('poster'), async (req, res) => {
     const expiryDate = new Date();
     expiryDate.setDate(expiryDate.getDate() + 7); // Set to expire in 7 days
 
-    const publicUrl = await uploadToSupabase(req.file, 'posters');
+    const publicUrl = await saveFile(req.file, 'posters', req);
+
+    // Only one poster at a time: replace the old one once the new file is saved
+    await Poster.deleteMany({});
 
     const poster = await Poster.create({
       imageUrl: publicUrl,
