@@ -2,6 +2,8 @@
 const allowedOrigins = [
   'http://localhost:3000',
   'http://localhost:5000',
+  'https://jaieid.com',
+  'https://www.jaieid.com',
   'https://aurorajournal.netlify.app',
   'https://jaeid.com',
   'https://www.jaeid.com',
