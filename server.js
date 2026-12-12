@@ -60,6 +60,7 @@ app.use(xss());
 app.use(passport.initialize());
 
 app.use('/api/users', userRoutes);
+app.use('/api/articles', require('./routes/proofRoutes'));
 app.use('/api/articles', articleRoutes);
 app.use('/api/issues', issueRoutes);
 app.use('/api/notifications', notificationRoutes);

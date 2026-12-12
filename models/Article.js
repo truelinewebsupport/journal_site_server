@@ -33,6 +33,40 @@ const revisionSchema = new mongoose.Schema({
   submittedAt: { type: Date, default: Date.now },
 }, { _id: false });
 
+// Final proofreading (see routes/proofRoutes.js). The editor lists points to fix; each
+// point unlocks exactly one part of the paper for the author to change.
+const PROOF_FIELDS = ['title', 'abstract', 'keywords', 'authors', 'funding', 'manuscript', 'other'];
+
+const proofItemSchema = new mongoose.Schema({
+  field: { type: String, enum: PROOF_FIELDS, required: true },
+  instruction: { type: String, required: true },
+  requestedBy: { type: String, enum: ['editor', 'reviewer'], default: 'editor' },
+  response: { type: String }, // the author's reply to this point
+});
+
+const proofChangeSchema = new mongoose.Schema({
+  field: { type: String },
+  before: { type: mongoose.Schema.Types.Mixed },
+  after: { type: mongoose.Schema.Types.Mixed },
+}, { _id: false });
+
+const proofSchema = new mongoose.Schema({
+  number: { type: Number, required: true },
+  status: { type: String, enum: ['awaiting_author', 'returned', 'approved', 'cancelled'], default: 'awaiting_author' },
+  message: { type: String },        // note from the editor
+  proofFileUrl: { type: String },   // typeset proof for the author to check
+  dueDate: { type: Date },
+  items: [proofItemSchema],
+  authorNote: { type: String },
+  correctedManuscriptUrl: { type: String },
+  changes: [proofChangeSchema],     // what the author changed, for the editor to check
+  sentBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  sentAt: { type: Date, default: Date.now },
+  returnedAt: { type: Date },
+  closedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  closedAt: { type: Date },
+});
+
 const articleSchema = mongoose.Schema({
   title: {
     type: String,
@@ -56,7 +90,7 @@ const articleSchema = mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['submitted', 'under_review', 'accepted', 'published', 'rejected', 'revision_required'],
+    enum: ['submitted', 'under_review', 'accepted', 'proofreading', 'published', 'rejected', 'revision_required'],
     default: 'submitted',
   },
   issue: {
@@ -144,6 +178,7 @@ const articleSchema = mongoose.Schema({
     type: String,
   },
   revisions: [revisionSchema],
+  proofs: [proofSchema],
   // Editor attention tracking (see utils/staleArticles.js)
   lastEditorViewAt: { type: Date },
   lastEditorViewBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
@@ -185,4 +220,5 @@ articleSchema.index({ submittedBy: 1 });
 const Article = mongoose.model('Article', articleSchema);
 
 module.exports = Article;
+module.exports.PROOF_FIELDS = PROOF_FIELDS;
 

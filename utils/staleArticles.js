@@ -2,7 +2,8 @@
 //
 // A paper "waits" from the later of: its submission, its latest revision, or the last
 // time an editor opened/acted on it. Only papers that need an editor count:
-// submitted, under review, accepted. (revision_required waits on the author.)
+// submitted, under review, accepted, and proofreading once the author has returned the
+// proof. (revision_required, and a proof still with the author, wait on the author.)
 //
 // Settings (environment variables):
 //   STALE_PAPER_DAYS      days without an editor view before a paper is flagged (default 7)
@@ -31,20 +32,30 @@ const staleConfig = () => ({
 const waitingSince = (article) => {
   const latestRevision = (article.revisions || []).reduce(
     (latest, r) => (r.submittedAt && r.submittedAt > latest ? r.submittedAt : latest), null);
+  const proofs = article.proofs || [];
+  const proofReturned = proofs.length ? proofs[proofs.length - 1].returnedAt : null;
   return new Date(Math.max(
     new Date(article.createdAt || 0).getTime(),
     latestRevision ? new Date(latestRevision).getTime() : 0,
+    proofReturned ? new Date(proofReturned).getTime() : 0,
     article.lastEditorViewAt ? new Date(article.lastEditorViewAt).getTime() : 0,
   ));
+};
+
+// A paper in proofreading needs the editor only after the author returned the proof
+const waitingOnEditor = (article) => {
+  const proofs = article.proofs || [];
+  return proofs.length > 0 && proofs[proofs.length - 1].status === 'returned';
 };
 
 // Papers waiting at least thresholdDays, longest-waiting first
 const getStaleArticles = async (now = new Date()) => {
   const { thresholdDays } = staleConfig();
-  const candidates = await Article.find({ status: { $in: STALE_STATUSES } })
-    .select('title manuscriptId status createdAt revisions.submittedAt revisionNumber lastEditorViewAt staleNotifiedAt');
+  const candidates = await Article.find({ status: { $in: [...STALE_STATUSES, 'proofreading'] } })
+    .select('title manuscriptId status createdAt revisions.submittedAt revisionNumber proofs.status proofs.returnedAt lastEditorViewAt staleNotifiedAt');
 
   return candidates
+    .filter(article => article.status !== 'proofreading' || waitingOnEditor(article))
     .map(article => {
       const since = waitingSince(article);
       return { article, since, daysWaiting: Math.floor((now - since) / DAY_MS) };
