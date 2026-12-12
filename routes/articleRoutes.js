@@ -33,43 +33,8 @@ const canViewFullArticle = (user, article) => {
     || (article.submittedBy && article.submittedBy.toString() === userId)
     || (article.reviewers || []).some(r => r.user && r.user.toString() === userId);
 };
-const multer = require('multer');
-const path = require('path');
 const { saveFile } = require('../utils/storage');
-
-const storage = multer.memoryStorage();
-
-const upload = multer({
-  storage,
-  limits: { fileSize: 50 * 1024 * 1024 },
-  fileFilter: function (req, file, cb) {
-    checkFileType(file, cb);
-  },
-});
-
-
-function checkFileType(file, cb) {
-  const filetypes = /pdf|doc|docx/;
-  // Check extension
-  const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
-  // Check mimetype
-  const allowedMimes = [
-      'application/pdf',
-      'application/msword', // .doc
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx
-      'application/octet-stream', // sometimes sent by browsers
-      'application/zip', // docx is invalidly detected as zip sometimes
-      'application/x-zip-compressed'
-  ];
-  const mimetype = allowedMimes.includes(file.mimetype);
-
-  if (extname && mimetype) {
-    return cb(null, true);
-  } else {
-    console.log('File upload rejected. Mime:', file.mimetype, 'Ext:', path.extname(file.originalname));
-    cb('Error: Information files only (PDF, DOC, DOCX)!');
-  }
-}
+const upload = require('../utils/documentUpload');
 
 
 
@@ -658,6 +623,19 @@ router.put('/:id', protect, async (req, res) => {
       }
 
       if (isAdmin) {
+          // Proofreading has its own routes (routes/proofRoutes.js): it starts with a list of points
+          if (status === 'proofreading' && article.status !== 'proofreading') {
+              return res.status(400).json({ success: false, message: 'Use "Send for proofreading" to start proofreading' });
+          }
+          // Moving a paper out of proofreading closes the open proof
+          if (article.status === 'proofreading' && status && status !== 'proofreading') {
+              const openProof = article.proofs[article.proofs.length - 1];
+              if (openProof && ['awaiting_author', 'returned'].includes(openProof.status)) {
+                  openProof.status = 'cancelled';
+                  openProof.closedBy = req.user._id;
+                  openProof.closedAt = new Date();
+              }
+          }
           // Admin can update global status and details
            if (status) article.status = status;
            if (reviewerComments !== undefined) article.reviewerComments = reviewerComments;
@@ -921,6 +899,9 @@ router.put('/:id/issue', protect, admin, async (req, res) => {
     const article = await Article.findById(req.params.id);
 
     if (article) {
+      if (article.status === 'proofreading') {
+        return res.status(400).json({ success: false, message: 'Finish or cancel proofreading before publishing this paper' });
+      }
       article.issue = issue;
       article.status = 'published'; // Auto-publish
       markEditorActivity(article, req.user);

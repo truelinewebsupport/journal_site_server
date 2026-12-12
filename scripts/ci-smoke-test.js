@@ -127,6 +127,12 @@ const startServer = () => new Promise((resolve, reject) => {
     check('my-articles lists it', r.status === 200 && r.data.length === 1);
     r = await api(`/api/articles/${articleId}/revise`, { method: 'PUT', token, form: new FormData() });
     check('revision refused when none requested', r.status === 400);
+    const proofForm = new FormData();
+    proofForm.append('items', JSON.stringify([{ field: 'title', instruction: 'CI' }]));
+    r = await api(`/api/articles/${articleId}/proof`, { method: 'POST', token, form: proofForm });
+    check('authors cannot send a proof', r.status === 401, `status ${r.status}`);
+    r = await api(`/api/articles/${articleId}/proof`, { method: 'PUT', token, form: new FormData() });
+    check('proof return refused when no proof was sent', r.status === 400, `status ${r.status}`);
 
     // Google sign-in code exchange rejects bad codes
     r = await api('/api/users/auth/exchange', { method: 'POST', json: { code: 'not-a-real-code' } });
